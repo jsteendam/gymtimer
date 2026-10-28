@@ -383,7 +383,7 @@ function renderExercises() {
     const restCaption = document.createElement('div');
     restCaption.className = 'field-caption';
     restCaption.textContent = inSuperset
-      ? 'Target time from the start of one set to the start of the next'
+      ? 'Rest from the end of one set to the start of the next'
       : ex.variant === 'leftRight' && ex.measure === 'time'
         ? 'Target time between reps on the same side'
         : 'Rest between sets';
@@ -563,17 +563,16 @@ function buildPlaylist(routine) {
 
     for (let setIndex = 1; setIndex <= rounds; setIndex++) {
       const members = group.filter(ex => setIndex <= Math.max(1, ex.sets));
-      // One rest per round, before it starts, never between exercises of a superset.
-      if (setIndex > 1) {
-        playlist.push({ ...meta(members[0], setIndex), stepIndex: 1, stepsInSet: 1, ...buildRestGate(members) });
-      }
       members.forEach((ex) => {
+        if (setIndex > 1) {
+          playlist.push({ ...meta(ex, setIndex), stepIndex: 1, stepsInSet: 1, ...buildRestGate([ex]) });
+        }
         const setItems = buildSetItems(ex);
         if (group.length > 1) {
-          // In a superset the rest target spans set start to next set start, so the
-          // other exercises' time (and this one's own) counts toward it.
+          // In a superset the rest clock runs from the end of this exercise's set, so the
+          // other exercises' time counts toward it.
           setItems.forEach(item => { delete item.anchorFor; });
-          setItems[0].anchorStartFor = ex.id;
+          setItems[setItems.length - 1].anchorFor = ex.id;
         }
         setItems.forEach((raw, i) => {
           playlist.push({ ...meta(ex, setIndex), stepIndex: i + 1, stepsInSet: setItems.length, ...raw });
@@ -711,7 +710,6 @@ function startStep(i) {
     advance();
     return;
   }
-  if (item.anchorStartFor) player.anchors[item.anchorStartFor] = Date.now();
   player.lastBeepSecond = null;
   renderPlayerStatic(item);
   transitionSound(item.type);
