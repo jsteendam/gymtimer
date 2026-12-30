@@ -169,6 +169,8 @@ select, input[type="text"], input[type="number"] {
   flex: 1;
   min-width: 110px;
 }
+.field[hidden] { display: none; }
+.field-duration { min-width: 160px; }
 
 .field-label {
   font-size: 0.8rem;

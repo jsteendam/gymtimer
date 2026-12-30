@@ -6,6 +6,7 @@ const PRECACHE = [
   './',
   './index.html',
   './style.css',
+  './workout.js',
   './app.js',
   './manifest.webmanifest',
   './icons/icon.svg',

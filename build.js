@@ -11,13 +11,14 @@ const outDir = path.join(root, 'dist');
 async function build() {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'style.css'), 'utf8');
-  const js = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const js = ['workout.js', 'app.js'].map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
 
   const minifiedCss = (await esbuild.transform(css, { loader: 'css', minify: true })).code;
   const minifiedJs = (await esbuild.transform(js, { loader: 'js', minify: true })).code;
 
   const inlined = html
     .replace('<link rel="stylesheet" href="style.css">', `<style>${minifiedCss}</style>`)
+    .replace('<script src="workout.js" defer></script>\n', '')
     .replace('<script src="app.js" defer></script>', `<script>${minifiedJs}</script>`);
 
   fs.mkdirSync(outDir, { recursive: true });

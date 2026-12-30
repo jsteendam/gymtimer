@@ -8,6 +8,8 @@
      variant: 'leftRight' | 'both',
      measure: 'time' | 'reps',
      workSeconds,   // used when measure === 'time'
+     holds,         // optional; reps (holds) per set when measure === 'time', default 1
+     repRestSeconds, // rest between those reps; same clock rules as restSeconds
      reps,          // used when measure === 'reps'
      restSeconds,   // target from this exercise's anchor to its next set; see buildRestGate
      supersetWithNext, // optional; links this exercise with the next into a superset
@@ -17,8 +19,6 @@
 const STORAGE_KEY = 'gymtimer.routines.v2';
 const LAST_ROUTINE_KEY = 'gymtimer.lastRoutineId';
 const PREFS_KEY = 'gymtimer.prefs.v1';
-
-const PREPARE_SECONDS = 5; // fixed countdown before every timed side
 
 function uid() {
   return (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2));
@@ -142,66 +142,6 @@ soundToggle.checked = prefs.sound;
 voiceToggle.checked = prefs.voice;
 
 /* =======================================================================
-   Exercise step generation (shared by the editor summary and the player)
-   ======================================================================= */
-
-function actualRestSeconds(ex) {
-  const restSeconds = Math.max(0, Number(ex.restSeconds) || 0);
-  if (ex.variant === 'leftRight' && ex.measure === 'time') {
-    const workSeconds = Math.max(0, Number(ex.workSeconds) || 0);
-    return Math.max(0, restSeconds - PREPARE_SECONDS - workSeconds);
-  }
-  return restSeconds;
-}
-
-// Prepare/work items for one set. The work item that starts the exercise's rest clock
-// (Left for timed left/right, otherwise the last side) is flagged with anchorFor.
-function buildSetItems(ex) {
-  const items = [];
-  const sides = ex.variant === 'leftRight' ? ['Left', 'Right'] : [ex.name || 'Work'];
-  const anchorIndex = ex.variant === 'leftRight' && ex.measure === 'time' ? 0 : sides.length - 1;
-
-  sides.forEach((label, i) => {
-    let work;
-    if (ex.measure === 'time') {
-      items.push({ type: 'prepare', measure: 'time', label: 'Get ready', seconds: PREPARE_SECONDS });
-      work = { type: 'work', measure: 'time', label, seconds: Math.max(0, Number(ex.workSeconds) || 0) };
-    } else {
-      work = { type: 'work', measure: 'reps', label, reps: Math.max(1, Number(ex.reps) || 1) };
-    }
-    if (i === anchorIndex) work.anchorFor = ex.id;
-    items.push(work);
-  });
-
-  return items;
-}
-
-// Rest before the next set/round: waits until every listed exercise has reached its target
-// since its anchor. Resolved by the player when the step starts.
-function buildRestGate(exercises) {
-  return {
-    type: 'rest',
-    measure: 'time',
-    label: 'Rest',
-    gateFor: exercises.map(ex => ({ id: ex.id, targetSeconds: Math.max(0, Number(ex.restSeconds) || 0) })),
-  };
-}
-
-// Consecutive exercises linked with supersetWithNext form one group; others are groups of one.
-function groupExercises(exercises) {
-  const groups = [];
-  let current = [];
-  exercises.forEach((ex, i) => {
-    current.push(ex);
-    if (!ex.supersetWithNext || i === exercises.length - 1) {
-      groups.push(current);
-      current = [];
-    }
-  });
-  return groups;
-}
-
-/* =======================================================================
    Editor rendering
    ======================================================================= */
 
@@ -229,17 +169,23 @@ function exerciseSummaryText(ex, inSuperset) {
     ? `${repsCount} reps${ex.variant === 'leftRight' ? ' × 2 sides' : ''} + `
     : '';
 
+  const holds = holdsPerSet(ex);
+  const holdsPart = holds > 1 ? `${holds} reps · ` : '';
+  const workSeconds = items.reduce((sum, i) => sum + (i.measure === 'time' && !i.gateFor ? i.seconds : 0), 0);
+  const repRestGate = repRestTarget(ex);
+
   if (inSuperset) {
-    const workSeconds = items.reduce((sum, i) => sum + (i.measure === 'time' ? i.seconds : 0), 0);
-    return `Per set: ${repsPart}${formatDuration(workSeconds)} timed · ${ex.sets} sets · rest overlaps with superset`;
+    const setSeconds = workSeconds + (holds - 1) * repRestGate;
+    return `Per set: ${holdsPart}${repsPart}${formatDuration(setSeconds)} timed · ${ex.sets} sets · rest overlaps with superset`;
   }
 
   const restSeconds = Math.max(0, Number(ex.restSeconds) || 0);
   const rest = actualRestSeconds(ex);
-  const timedSeconds = items.reduce((sum, i) => sum + (i.measure === 'time' ? i.seconds : 0), 0) + rest;
+  const repRest = actualRestSeconds(ex, repRestGate);
+  const timedSeconds = workSeconds + (holds - 1) * repRest + rest;
   const restNote = rest !== restSeconds ? ` (${formatDuration(restSeconds)} target)` : '';
 
-  const perSet = `${repsPart}${formatDuration(timedSeconds)} timed${restNote ? restNote : ''}`;
+  const perSet = `${holdsPart}${repsPart}${formatDuration(timedSeconds)} timed${restNote}`;
 
   if (ex.measure === 'reps') {
     return `Per set: ${perSet} · ${ex.sets} sets`;
@@ -355,6 +301,8 @@ function renderExercises() {
 
     const amountRow = document.createElement('div');
     amountRow.className = 'field-row';
+    const restRow = document.createElement('div');
+    restRow.className = 'field-row';
 
     if (ex.measure === 'time') {
       amountRow.appendChild(fieldWrap('Duration', durationInput(ex.workSeconds, (seconds) => {
@@ -362,6 +310,31 @@ function renderExercises() {
         persist();
         summary.textContent = exerciseSummaryText(ex, inSuperset);
       })));
+
+      // Rep rest only matters with more than one hold per set; toggled in place so the
+      // Reps input keeps focus while typing.
+      if (ex.repRestSeconds === undefined) ex.repRestSeconds = 30;
+      const repRestField = fieldWrap('Rep rest', durationInput(ex.repRestSeconds, (seconds) => {
+        ex.repRestSeconds = seconds;
+        persist();
+        summary.textContent = exerciseSummaryText(ex, inSuperset);
+      }), ex.variant === 'leftRight' && !inSuperset
+        ? 'From one Left hold to the next, incl. get ready'
+        : 'Rest between reps, incl. get ready');
+      repRestField.hidden = holdsPerSet(ex) === 1;
+      restRow.appendChild(repRestField);
+
+      const holdsInput = document.createElement('input');
+      holdsInput.type = 'number';
+      holdsInput.min = '1';
+      holdsInput.value = holdsPerSet(ex);
+      holdsInput.addEventListener('input', () => {
+        ex.holds = Math.max(1, parseInt(holdsInput.value, 10) || 1);
+        repRestField.hidden = ex.holds === 1;
+        persist();
+        summary.textContent = exerciseSummaryText(ex, inSuperset);
+      });
+      amountRow.appendChild(fieldWrap('Reps', holdsInput, 'Holds per set'));
     } else {
       const repsInput = document.createElement('input');
       repsInput.type = 'number';
@@ -375,22 +348,17 @@ function renderExercises() {
       amountRow.appendChild(fieldWrap('Reps', repsInput));
     }
 
-    const restField = fieldWrap('Rest', durationInput(ex.restSeconds, (seconds) => {
+    restRow.appendChild(fieldWrap('Set rest', durationInput(ex.restSeconds, (seconds) => {
       ex.restSeconds = seconds;
       persist();
       summary.textContent = exerciseSummaryText(ex, inSuperset);
-    }));
-    const restCaption = document.createElement('div');
-    restCaption.className = 'field-caption';
-    restCaption.textContent = inSuperset
-      ? 'Rest from the end of one set to the start of the next'
+    }), inSuperset
+      ? 'From the end of one set to the start of the next'
       : ex.variant === 'leftRight' && ex.measure === 'time'
-        ? 'Target time between reps on the same side'
-        : 'Rest between sets';
-    restField.appendChild(restCaption);
-    amountRow.appendChild(restField);
+        ? 'Between sets, timed from the end of Left'
+        : 'Rest between sets'));
 
-    form.appendChild(amountRow);
+    form.append(amountRow, restRow);
     exEl.appendChild(form);
 
     const summary = document.createElement('div');
@@ -425,13 +393,20 @@ function iconButton(symbol, title, onClick) {
   return btn;
 }
 
-function fieldWrap(labelText, inputEl) {
+function fieldWrap(labelText, inputEl, captionText) {
   const wrap = document.createElement('label');
   wrap.className = 'field';
+  if (inputEl.classList.contains('duration-input')) wrap.classList.add('field-duration');
   const span = document.createElement('span');
   span.className = 'field-label';
   span.textContent = labelText;
   wrap.append(span, inputEl);
+  if (captionText) {
+    const caption = document.createElement('div');
+    caption.className = 'field-caption';
+    caption.textContent = captionText;
+    wrap.appendChild(caption);
+  }
   return wrap;
 }
 
@@ -546,58 +521,6 @@ addExerciseBtn.addEventListener('click', () => {
    Player
    ======================================================================= */
 
-// Groups run round by round (A1, B1, A2, B2, …); members with fewer sets drop out of later
-// rounds. Before each exercise's next set sits a rest gate for that exercise.
-function buildPlaylist(routine) {
-  const playlist = [];
-  const groups = groupExercises(routine.exercises);
-
-  groups.forEach((group, groupIndex) => {
-    const rounds = Math.max(...group.map(ex => Math.max(1, ex.sets)));
-    const meta = (ex, setIndex) => ({
-      exerciseName: ex.name || 'Exercise',
-      setIndex,
-      setsTotal: Math.max(1, ex.sets),
-      supersetSize: group.length,
-    });
-
-    for (let setIndex = 1; setIndex <= rounds; setIndex++) {
-      const members = group.filter(ex => setIndex <= Math.max(1, ex.sets));
-      members.forEach((ex) => {
-        if (setIndex > 1) {
-          playlist.push({ ...meta(ex, setIndex), stepIndex: 1, stepsInSet: 1, ...buildRestGate([ex]) });
-        }
-        const setItems = buildSetItems(ex);
-        if (group.length > 1) {
-          // In a superset the rest clock runs from the end of this exercise's set, so the
-          // other exercises' time counts toward it.
-          setItems.forEach(item => { delete item.anchorFor; });
-          setItems[setItems.length - 1].anchorFor = ex.id;
-        }
-        setItems.forEach((raw, i) => {
-          playlist.push({ ...meta(ex, setIndex), stepIndex: i + 1, stepsInSet: setItems.length, ...raw });
-        });
-      });
-    }
-
-    // Rest before moving on to the next exercise/superset.
-    if (groupIndex < groups.length - 1) {
-      const first = group[0];
-      playlist.push({ ...meta(first, Math.max(1, first.sets)), stepIndex: 1, stepsInSet: 1, ...buildRestGate(group) });
-    }
-  });
-  return playlist;
-}
-
-function resolveRestGate(item) {
-  const remaining = item.gateFor.map(({ id, targetSeconds }) => {
-    const anchor = player.anchors[id];
-    const elapsed = anchor ? (Date.now() - anchor) / 1000 : 0;
-    return targetSeconds - elapsed;
-  });
-  return Math.max(0, Math.round(Math.max(...remaining)));
-}
-
 const player = {
   playlist: [],
   index: 0,
@@ -705,7 +628,7 @@ function isTimed(item) {
 function startStep(i) {
   player.index = i;
   const item = player.playlist[i];
-  if (item.gateFor && item.seconds === undefined) item.seconds = resolveRestGate(item);
+  if (item.gateFor && item.seconds === undefined) item.seconds = resolveRestGate(item, player.anchors);
   if (item.gateFor && item.seconds <= 0) {
     advance();
     return;
@@ -728,7 +651,7 @@ function renderPlayerStatic(item) {
   playerStage.classList.remove('workout-done');
   playerLabel.textContent = item.label;
   playerProgress.textContent =
-    `${item.supersetSize > 1 ? 'Superset · ' : ''}${item.exerciseName} · Set ${item.setIndex}/${item.setsTotal} · Step ${item.stepIndex}/${item.stepsInSet}`;
+    `${item.supersetSize > 1 ? 'Superset · ' : ''}${item.exerciseName} · Set ${item.setIndex}/${item.setsTotal} · ${item.repsTotal > 1 ? `Rep ${item.repIndex}/${item.repsTotal} · ` : ''}Step ${item.stepIndex}/${item.stepsInSet}`;
 
   if (isTimed(item)) {
     playerTime.textContent = item.seconds;
